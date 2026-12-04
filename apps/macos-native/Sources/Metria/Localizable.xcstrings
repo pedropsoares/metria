@@ -406,6 +406,26 @@
         "pt-BR" : { "stringUnit" : { "state" : "translated", "value" : "Posição" } }
       }
     },
+    "No stored credentials were found. Sign in to the provider's app and Metria will retry automatically." : {
+      "localizations" : {
+        "pt-BR" : { "stringUnit" : { "state" : "translated", "value" : "Nenhuma credencial salva foi encontrada. Entre no app do provedor e o Metria tentará novamente automaticamente." } }
+      }
+    },
+    "Keychain access was denied. Restart Metria and choose Always Allow when macOS asks." : {
+      "localizations" : {
+        "pt-BR" : { "stringUnit" : { "state" : "translated", "value" : "O acesso ao Keychain foi negado. Reinicie o Metria e escolha Sempre Permitir quando o macOS pedir." } }
+      }
+    },
+    "The stored credentials could not be read." : {
+      "localizations" : {
+        "pt-BR" : { "stringUnit" : { "state" : "translated", "value" : "Não foi possível ler as credenciais salvas." } }
+      }
+    },
+    "The Keychain returned error %lld." : {
+      "localizations" : {
+        "pt-BR" : { "stringUnit" : { "state" : "translated", "value" : "O Keychain retornou o erro %lld." } }
+      }
+    },
     "Provider data is unavailable." : {
       "localizations" : {
         "pt-BR" : { "stringUnit" : { "state" : "translated", "value" : "Os dados do provedor não estão disponíveis." } }

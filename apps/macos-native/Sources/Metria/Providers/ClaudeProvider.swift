@@ -12,13 +12,17 @@ struct ClaudeProvider: UsageProvider {
     private static let accountEmailCache = ClaudeAccountEmailCache()
     func fetch() async -> ProviderFetchResult {
         do {
-            let credentials = try KeychainReader.readClaudeCredentials()
+            var credentials = try KeychainReader.readClaudeCredentials()
+            if credentials.isAccessTokenExpired {
+                credentials = try await renewedCredentials(after: credentials)
+            }
             var accessToken = credentials.accessToken
             let data: Data
             do {
                 data = try await requestUsage(token: accessToken)
             } catch ProviderError.http(401) {
-                accessToken = try await refreshToken(using: credentials)
+                credentials = try await renewedCredentials(after: credentials)
+                accessToken = credentials.accessToken
                 data = try await requestUsage(token: accessToken)
             }
             let value = try JSONDecoder().decode(ClaudeResponse.self, from: data)
@@ -43,7 +47,30 @@ struct ClaudeProvider: UsageProvider {
         }
     }
 
-    private func refreshToken(using credentials: KeychainReader.ClaudeCredentials) async throws -> String {
+    /// Produces a working credential after the current one was rejected or expired.
+    ///
+    /// Claude Code refreshes its own session while it is in use, so its stored credential is
+    /// read again first (this may show the Keychain prompt once per build unless the user chose
+    /// Always Allow). Using that token avoids Metria rotating the refresh token out from under
+    /// Claude Code. Metria refreshes the session itself only when Claude Code's copy is expired
+    /// too, or cannot be read.
+    private func renewedCredentials(after stale: KeychainReader.ClaudeCredentials) async throws -> KeychainReader.ClaudeCredentials {
+        let reloaded = Result { try KeychainReader.readClaudeCredentials(reloadFromSource: true) }
+        let current = (try? reloaded.get()) ?? stale
+        if current.accessToken != stale.accessToken, !current.isAccessTokenExpired {
+            return current
+        }
+        do {
+            return try await refreshCredentials(current)
+        } catch let error as ProviderError where error.rejectsCredential {
+            // Explain why no newer credential was available (e.g. Keychain access denied)
+            // rather than only reporting the rejected refresh.
+            if case .failure(let readError) = reloaded { throw readError }
+            throw error
+        }
+    }
+
+    private func refreshCredentials(_ credentials: KeychainReader.ClaudeCredentials) async throws -> KeychainReader.ClaudeCredentials {
         var request = URLRequest(url: URL(string: "https://platform.claude.com/v1/oauth/token")!)
         request.httpMethod = "POST"
         request.setValue("application/json", forHTTPHeaderField: "Content-Type")
@@ -60,10 +87,21 @@ struct ClaudeProvider: UsageProvider {
 
         let (data, response) = try await URLSession.shared.data(for: request)
         let status = (response as? HTTPURLResponse)?.statusCode ?? -1
-        guard status == 200 else { throw ProviderError.http(status) }
+        guard status == 200 else {
+            FileHandle.standardError.write("[Claude] token refresh returned HTTP \(status)\n".data(using: .utf8)!)
+            throw ProviderError.http(status)
+        }
         let token = try JSONDecoder().decode(TokenResponse.self, from: data)
-        return token.accessToken
+        // The OAuth server rotates refresh tokens, so the new pair must be persisted or the
+        // next refresh would present a token that is no longer valid.
+        return KeychainReader.storeRefreshedClaudeCredentials(
+            from: credentials,
+            accessToken: token.accessToken,
+            refreshToken: token.refreshToken,
+            expiresIn: token.expiresIn
+        )
     }
+
     private func requestUsage(token: String) async throws -> Data {
         var request = URLRequest(url: URL(string: "https://api.anthropic.com/api/oauth/usage")!)
         request.setValue("Bearer \(token)", forHTTPHeaderField: "Authorization")
@@ -111,9 +149,13 @@ struct ClaudeProvider: UsageProvider {
 
     private struct TokenResponse: Decodable {
         let accessToken: String
+        let refreshToken: String?
+        let expiresIn: TimeInterval?
 
         enum CodingKeys: String, CodingKey {
             case accessToken = "access_token"
+            case refreshToken = "refresh_token"
+            case expiresIn = "expires_in"
         }
     }
 
