@@ -71,13 +71,15 @@ struct ClaudeProvider: UsageProvider {
     }
 
     private func refreshCredentials(_ credentials: KeychainReader.ClaudeCredentials) async throws -> KeychainReader.ClaudeCredentials {
+        // Long-lived tokens cannot be refreshed; report the expired session instead.
+        guard let refreshToken = credentials.refreshToken else { throw ProviderError.http(401) }
         var request = URLRequest(url: URL(string: "https://platform.claude.com/v1/oauth/token")!)
         request.httpMethod = "POST"
         request.setValue("application/json", forHTTPHeaderField: "Content-Type")
         request.setValue("Metria/0.1", forHTTPHeaderField: "User-Agent")
         var body: [String: Any] = [
             "grant_type": "refresh_token",
-            "refresh_token": credentials.refreshToken,
+            "refresh_token": refreshToken,
             "client_id": "9d1c250a-e61b-44d9-88ed-5944d1962f5e"
         ]
         if let scopes = credentials.scopes, !scopes.isEmpty {

@@ -66,6 +66,7 @@ enum KeychainReader {
                     remember(credentials)
                     return credentials
                 }
+                logUnusableDocument(source: "Keychain", document: document)
                 failure = .invalidCredentials
             case .failure(let error):
                 if case .credentialAccessDenied = error { claudeKeychainAccessDenied = true }
@@ -74,12 +75,13 @@ enum KeychainReader {
         }
 
         for url in claudeCredentialFileURLs where FileManager.default.fileExists(atPath: url.path) {
-            if let data = try? Data(contentsOf: url),
-               let document = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
+            let data = try? Data(contentsOf: url)
+            if let data, let document = credentialDocument(from: data),
                let credentials = makeCredentials(from: document) {
                 remember(credentials)
                 return credentials
             }
+            logUnreadableCredential(source: url.path, data: data)
             if case .credentialsNotFound = failure { failure = .invalidCredentials }
         }
 
@@ -143,8 +145,8 @@ enum KeychainReader {
         let status = SecItemCopyMatching(query as CFDictionary, &result)
         switch status {
         case errSecSuccess:
-            guard let data = result as? Data,
-                  let document = try? JSONSerialization.jsonObject(with: data) as? [String: Any] else {
+            guard let data = result as? Data, let document = credentialDocument(from: data) else {
+                logUnreadableCredential(source: "Keychain item \"\(service)\"", data: result as? Data)
                 return .failure(.invalidCredentials)
             }
             return .success(document)
@@ -195,10 +197,56 @@ enum KeychainReader {
         return urls
     }
 
+    /// Decodes a stored credential payload. Claude Code normally stores plain JSON, but some
+    /// versions write the Keychain password as a hex string of the JSON bytes.
+    private static func credentialDocument(from data: Data) -> [String: Any]? {
+        if let document = try? JSONSerialization.jsonObject(with: data) as? [String: Any] {
+            return document
+        }
+        guard let text = String(data: data, encoding: .utf8)?.trimmingCharacters(in: .whitespacesAndNewlines),
+              !text.isEmpty, text.count.isMultiple(of: 2),
+              text.allSatisfy(\.isHexDigit) else { return nil }
+        var bytes = Data(capacity: text.count / 2)
+        var index = text.startIndex
+        while index < text.endIndex {
+            let next = text.index(index, offsetBy: 2)
+            guard let byte = UInt8(text[index..<next], radix: 16) else { return nil }
+            bytes.append(byte)
+            index = next
+        }
+        return try? JSONSerialization.jsonObject(with: bytes) as? [String: Any]
+    }
+
+    /// Logs why a payload could not be decoded, without ever writing its contents.
+    private static func logUnreadableCredential(source: String, data: Data?) {
+        let description: String
+        if let data {
+            if let document = credentialDocument(from: data) {
+                logUnusableDocument(source: source, document: document)
+                return
+            }
+            description = "\(data.count) bytes that are not a JSON object"
+        } else {
+            description = "no readable data"
+        }
+        FileHandle.standardError.write("[KeychainReader] \(source) contains \(description)\n".data(using: .utf8)!)
+    }
+
+    /// Logs the key layout of a credential document that has no usable Claude token. Only key
+    /// names are written, never values.
+    private static func logUnusableDocument(source: String, document: [String: Any]) {
+        var layout = "top-level keys \(document.keys.sorted())"
+        if let oauth = document["claudeAiOauth"] as? [String: Any] {
+            layout += ", claudeAiOauth keys \(oauth.keys.sorted())"
+        }
+        FileHandle.standardError.write("[KeychainReader] \(source) has no usable Claude token: \(layout)\n".data(using: .utf8)!)
+    }
+
     private static func makeCredentials(from document: [String: Any]) -> ClaudeCredentials? {
         guard let oauth = document["claudeAiOauth"] as? [String: Any],
-              let accessToken = oauth["accessToken"] as? String,
-              let refreshToken = oauth["refreshToken"] as? String else { return nil }
+              let accessToken = oauth["accessToken"] as? String, !accessToken.isEmpty else { return nil }
+        // Long-lived tokens (e.g. from `claude setup-token`) have no refresh token.
+        let refreshToken = (oauth["refreshToken"] as? String).flatMap { $0.isEmpty ? nil : $0 }
         // Claude Code stores `expiresAt` as milliseconds since the Unix epoch.
         let expiresAt = (oauth["expiresAt"] as? NSNumber).map { Date(timeIntervalSince1970: $0.doubleValue / 1000) }
         return ClaudeCredentials(
@@ -294,7 +342,7 @@ enum KeychainReader {
     struct ClaudeCredentials {
         fileprivate let document: [String: Any]
         let accessToken: String
-        let refreshToken: String
+        let refreshToken: String?
         let scopes: [String]?
         let expiresAt: Date?
 
